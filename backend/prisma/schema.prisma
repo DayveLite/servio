@@ -1,0 +1,476 @@
+generator client {
+  provider = "prisma-client-js"
+  previewFeatures = ["driverAdapters"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id          String              @id @default(cuid())
+  email       String              @unique
+  fullName    String
+  password    String
+  role        UserRole            @default(USER)
+  isVerified  Boolean             @default(false)
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+
+  refreshTokens        RefreshToken[]
+  emailVerifications   EmailVerification[]
+  professionalProfile  ProfessionalProfile?
+  bookingsAsUser       Booking[] @relation("UserBookings")
+  paymentsAsUser       Payment[] @relation("UserPayments")
+  disputesRaised       Dispute[] @relation("DisputeRaisedBy")
+
+  @@map("users")
+}
+
+model EmailVerification {
+  id        String   @id @default(cuid())
+  email     String
+  code      String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  userId String?
+  user   User? @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([email, code])
+  @@map("email_verifications")
+}
+
+model RefreshToken {
+  id        String   @id @default(cuid())
+  token     String   @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  userId String
+  user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("refresh_tokens")
+}
+
+enum UserRole {
+  USER
+  PROFESSIONAL
+  ADMIN
+}
+
+// =====================================================
+// PROFESSIONAL PROFILE & WALLET MODELS
+// =====================================================
+
+model ProfessionalProfile {
+  id                String            @id @default(cuid())
+  userId            String            @unique
+  user              User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  title             String?           // e.g., "Financial Advisor"
+  bio               String?
+  specializations   String[]          // Array of specializations
+  experience        Int?              // Years of experience
+  hourlyRate        Float             @default(0) // Session rate
+  level             Int               @default(1) // Commission level 1-5
+  rating            Float?            @default(0)
+  totalSessions     Int               @default(0)
+  approvalStatus    ApprovalStatus    @default(PENDING)
+  isActive          Boolean           @default(false)
+  
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+
+  wallet            Wallet?
+  bookingsAsProf    Booking[] @relation("ProfessionalBookings")
+  bankAccounts      BankAccount[]
+  withdrawals       Withdrawal[]
+  payments          Payment[] @relation("ProfessionalPayments")
+
+  @@index([userId])
+  @@index([approvalStatus])
+  @@map("professional_profiles")
+}
+
+model Wallet {
+  id                  String          @id @default(cuid())
+  professionalId      String          @unique
+  professional        ProfessionalProfile @relation(fields: [professionalId], references: [id], onDelete: Cascade)
+  
+  pendingBalance      Float           @default(0)  // Money in pending (in session)
+  availableBalance    Float           @default(0)  // Money available to withdraw
+  totalEarned         Float           @default(0)  // Lifetime earnings
+  totalWithdrawn       Float           @default(0)  // Lifetime withdrawn
+  currency            String          @default("NGN")
+  
+  createdAt           DateTime        @default(now())
+  updatedAt           DateTime        @updatedAt
+
+  transactions        WalletTransaction[]
+
+  @@index([professionalId])
+  @@map("wallets")
+}
+
+model WalletTransaction {
+  id              String          @id @default(cuid())
+  walletId        String
+  wallet          Wallet          @relation(fields: [walletId], references: [id], onDelete: Cascade)
+  
+  type            WalletTransactionType
+  amount          Float
+  description     String?
+  
+  balanceBefore   Float           // Balance before transaction
+  balanceAfter    Float           // Balance after transaction
+  
+  paymentId       String?         // Related payment
+  withdrawalId    String?         // Related withdrawal
+  bookingId       String?         // Related booking
+  
+  createdAt       DateTime        @default(now())
+
+  @@index([walletId])
+  @@index([type])
+  @@index([createdAt])
+  @@map("wallet_transactions")
+}
+
+// =====================================================
+// BOOKING & PAYMENT MODELS
+// =====================================================
+
+model Booking {
+  id                  String          @id @default(cuid())
+  bookingRef          String          @unique      // User-friendly booking reference
+  
+  userId              String
+  user                User            @relation("UserBookings", fields: [userId], references: [id], onDelete: Cascade)
+  
+  professionalId      String
+  professional        ProfessionalProfile @relation("ProfessionalBookings", fields: [professionalId], references: [id], onDelete: Cascade)
+  
+  sessionType         String          // e.g., "CONSULTATION", "COACHING"
+  title               String
+  description         String?
+  
+  amount              Float           // Total amount to pay
+  commission          Float           // Platform commission
+  professionalEarning Float           // Professional earning
+  
+  status              BookingStatus   @default(PENDING_PAYMENT)
+  
+  scheduledAt         DateTime        // When the session is scheduled
+  scheduledDuration   Int             // Duration in minutes
+  
+  completedAt         DateTime?
+  cancelledAt         DateTime?
+  cancelledBy         String?         // "user" or "professional"
+  cancellationReason  String?
+  cancellationPolicy  String?         // Which refund policy applies
+  
+  createdAt           DateTime        @default(now())
+  updatedAt           DateTime        @updatedAt
+
+  payment             Payment?
+  refund              Refund?
+  disputes            Dispute[]
+
+  @@index([userId])
+  @@index([professionalId])
+  @@index([status])
+  @@index([scheduledAt])
+  @@map("bookings")
+}
+
+model Payment {
+  id                  String          @id @default(cuid())
+  paymentRef          String          @unique      // External payment reference (Paystack reference)
+  
+  userId              String
+  user                User            @relation("UserPayments", fields: [userId], references: [id], onDelete: Cascade)
+  
+  professionalId      String
+  professional        ProfessionalProfile @relation("ProfessionalPayments", fields: [professionalId], references: [id], onDelete: Cascade)
+  
+  bookingId           String          @unique
+  booking             Booking         @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  
+  amount              Float           // Amount paid
+  commission          Float           // Platform commission deducted
+  professionalEarning Float           // Professional gets this amount
+  
+  paystackReference   String?         // Paystack payment reference
+  authorizationCode   String?         // Paystack authorization code
+  
+  status              PaymentStatus   @default(PENDING)
+  paymentMethod       String?         // "card", "bank_transfer", etc.
+  
+  metadata            Json?           // Additional data from Paystack
+  
+  paidAt              DateTime?       // When payment was successfully completed
+  expiresAt           DateTime?       // Payment expiry for pending payments
+  
+  createdAt           DateTime        @default(now())
+  updatedAt           DateTime        @updatedAt
+
+  events              PaymentEvent[]
+  walletTransaction   WalletTransaction?
+
+  @@index([userId])
+  @@index([professionalId])
+  @@index([status])
+  @@index([paystackReference])
+  @@map("payments")
+}
+
+model PaymentEvent {
+  id          String          @id @default(cuid())
+  paymentId   String
+  payment     Payment         @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  
+  event       String          // Event name from Paystack (charge.success, charge.failed, etc.)
+  status      PaymentStatus
+  
+  data        Json            // Full event data
+  
+  createdAt   DateTime        @default(now())
+
+  @@index([paymentId])
+  @@index([event])
+  @@map("payment_events")
+}
+
+// =====================================================
+// WITHDRAWAL & BANK ACCOUNT MODELS
+// =====================================================
+
+model BankAccount {
+  id                  String          @id @default(cuid())
+  
+  professionalId      String
+  professional        ProfessionalProfile @relation(fields: [professionalId], references: [id], onDelete: Cascade)
+  
+  bankName            String
+  bankCode            String
+  accountNumber       String
+  accountName         String
+  country             String          @default("NG")
+  currency            String          @default("NGN")
+  
+  isDefault           Boolean         @default(true)
+  isVerified          Boolean         @default(false)
+  
+  createdAt           DateTime        @default(now())
+  updatedAt           DateTime        @updatedAt
+
+  withdrawals         Withdrawal[]
+
+  @@unique([professionalId, accountNumber])
+  @@index([professionalId])
+  @@map("bank_accounts")
+}
+
+model Withdrawal {
+  id                  String          @id @default(cuid())
+  withdrawalRef       String          @unique      // User-friendly withdrawal reference
+  
+  professionalId      String
+  professional        ProfessionalProfile @relation(fields: [professionalId], references: [id], onDelete: Cascade)
+  
+  bankAccountId       String
+  bankAccount         BankAccount     @relation(fields: [bankAccountId], references: [id])
+  
+  amount              Float
+  status              WithdrawalStatus @default(PENDING)
+  
+  requestedAt         DateTime        @default(now())
+  processedAt         DateTime?
+  
+  paystackReference   String?         // Paystack transfer reference
+  failureReason       String?
+  
+  createdAt           DateTime        @default(now())
+  updatedAt           DateTime        @updatedAt
+
+  walletTransaction   WalletTransaction?
+
+  @@index([professionalId])
+  @@index([status])
+  @@map("withdrawals")
+}
+
+// =====================================================
+// REFUND & DISPUTE MODELS
+// =====================================================
+
+model Refund {
+  id                  String          @id @default(cuid())
+  refundRef           String          @unique
+  
+  bookingId           String          @unique
+  booking             Booking         @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  
+  amount              Float
+  reason              String
+  initiatedBy         String          // "user", "professional", or "admin"
+  
+  policy              RefundPolicy    // Which refund policy was applied
+  status              RefundStatus    @default(PENDING)
+  
+  processedAt         DateTime?
+  processedBy         String?
+  
+  createdAt           DateTime        @default(now())
+  updatedAt           DateTime        @updatedAt
+
+  @@index([bookingId])
+  @@index([status])
+  @@map("refunds")
+}
+
+model Dispute {
+  id                  String          @id @default(cuid())
+  disputeRef          String          @unique
+  
+  bookingId           String
+  booking             Booking         @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  
+  raisedById          String
+  raisedBy            User            @relation("DisputeRaisedBy", fields: [raisedById], references: [id])
+  
+  description         String
+  attachments         String[]        // File paths/URLs of dispute evidence
+  
+  status              DisputeStatus   @default(PENDING)
+  resolution          String?
+  
+  resolvedBy          String?         // Admin who resolved it
+  resolvedAt          DateTime?
+  
+  createdAt           DateTime        @default(now())
+  updatedAt           DateTime        @updatedAt
+
+  @@index([bookingId])
+  @@index([status])
+  @@map("disputes")
+}
+
+// =====================================================
+// NOTIFICATION MODEL
+// =====================================================
+
+model Notification {
+  id              String          @id @default(cuid())
+  
+  userId          String?         // Null if system-wide
+  
+  type            NotificationType
+  title           String
+  message         String
+  data            Json?
+  
+  isRead          Boolean         @default(false)
+  readAt          DateTime?
+  
+  createdAt       DateTime        @default(now())
+
+  @@index([userId])
+  @@index([isRead])
+  @@index([createdAt])
+  @@map("notifications")
+}
+
+// =====================================================
+// ENUMS
+// =====================================================
+
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  SUSPENDED
+}
+
+enum BookingStatus {
+  PENDING_PAYMENT        // Waiting for payment
+  CONFIRMED              // Payment received
+  CANCELLED              // Cancelled
+  COMPLETED              // Session completed
+  NO_SHOW_USER           // User didn't show
+  NO_SHOW_PROFESSIONAL   // Professional didn't show
+  DISPUTED               // Under dispute
+}
+
+enum PaymentStatus {
+  PENDING
+  INITIALIZING
+  PROCESSING
+  SUCCESS
+  FAILED
+  ABANDONED
+  REFUNDED
+}
+
+enum WalletTransactionType {
+  DEPOSIT           // Initial deposit from payment
+  PENDING_RELEASE   // Funds moved to pending balance
+  AVAILABLE_RELEASE // Pending moved to available
+  WITHDRAWAL        // Withdrawal processed
+  REFUND            // Refund issued
+  DISPUTE_HOLD      // Funds on hold for dispute
+  DISPUTE_RELEASE   // Dispute released
+  ADJUSTMENT        // Manual admin adjustment
+}
+
+enum WithdrawalStatus {
+  PENDING
+  PROCESSING
+  SUCCESS
+  FAILED
+  CANCELLED
+}
+
+enum RefundPolicy {
+  FULL_REFUND         // 24+ hours before
+  HALF_REFUND         // 1-24 hours before
+  NO_REFUND           // Less than 1 hour / no-show
+  PROFESSIONAL_NOSHOW // Professional no-show = full refund
+  USER_NOSHOW         // User no-show = no refund
+}
+
+enum RefundStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum DisputeStatus {
+  PENDING          // Awaiting admin review
+  INVESTIGATING    // Under investigation
+  RESOLVED         // Resolved
+  APPEALED         // User appealed
+}
+
+enum NotificationType {
+  PAYMENT_INITIALIZED
+  PAYMENT_SUCCESSFUL
+  PAYMENT_FAILED
+  BOOKING_CONFIRMED
+  BOOKING_CANCELLED
+  SESSION_REMINDER
+  SESSION_COMPLETED
+  PENDING_BALANCE_UPDATED
+  FUNDS_AVAILABLE
+  WITHDRAWAL_REQUESTED
+  WITHDRAWAL_PROCESSED
+  WITHDRAWAL_FAILED
+  REFUND_ISSUED
+  DISPUTE_RAISED
+  DISPUTE_RESOLVED
+  PROFESSIONAL_APPROVED
+}

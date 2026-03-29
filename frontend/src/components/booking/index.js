@@ -1,0 +1,2 @@
+// Booking components placeholder
+export {};
